@@ -1139,6 +1139,12 @@ LEGACY_KEYWORDED_FAILURE_LINKS_BEFORE_REPO_RE = re.compile(
 )
 STAR_PREFIX_RE = re.compile(r"^⭐\s*(?:\?|[\d,]+)\s*")
 MERGED_PR_PREFIX_RE = re.compile(r"^🔀\s*(?:\?|[\d,]+)\s*")
+# Ignore only the generated count on a canonical project bullet, not its link.
+RENDERED_MERGED_PR_COUNT_RE = re.compile(
+    rf"^(- [✅❌❓](?: \((?:{GENERATED_ACTION_RUN_LINK_RE}(?:,\s*)?)+\) "
+    rf"{re.escape(GENERATED_FAILURE_LINKS_MARKER)})? ⭐ (?:\?|[\d,]+) )"
+    r"🔀 (?:\?|[\d,]+) "
+)
 LEGACY_FAILING_RUNS_RE = re.compile(r"\s+\(failing runs: [^)]*\)$")
 
 
@@ -1374,12 +1380,18 @@ def _update_related_section(lines: list[str], token: str | None) -> list[str]:
     return output
 
 
+def _published_project_state(lines: list[str]) -> list[str]:
+    """Keep health, links, stars, and order while ignoring PR-count-only churn."""
+
+    return [RENDERED_MERGED_PR_COUNT_RE.sub(r"\1", line) for line in lines]
+
+
 def update_readme(
     readme_path: Path,
     token: str | None = None,
     now: datetime | None = None,
 ) -> None:
-    """Update README with status emojis, failure links, star counts, and a timestamp."""
+    """Write a new timestamp only when rendered project information changes."""
 
     lines = readme_path.read_text(encoding="utf-8").splitlines()
     if now is None:
@@ -1388,6 +1400,7 @@ def update_readme(
     ts_line = f"_Last updated: {timestamp}; checks hourly_"
 
     output: list[str] = []
+    changed = False
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -1397,14 +1410,21 @@ def update_readme(
             continue
 
         output.append(line)
-        output.append(ts_line)
         index += 1
-        section: list[str] = []
+        start = index
         while index < len(lines) and not lines[index].startswith("## "):
-            if not lines[index].startswith("_Last updated:"):
-                section.append(lines[index])
             index += 1
-        output.extend(_update_related_section(section, token))
+        original = lines[start:index]
+        section = [line for line in original if not line.startswith("_Last updated:")]
+        updated = _update_related_section(section, token)
+        if _published_project_state(updated) == _published_project_state(section):
+            output.extend(original)
+        else:
+            changed = True
+            output.extend([ts_line, *updated])
+
+    if not changed:
+        return
 
     # Ensure output file encoded as UTF-8 so emoji render correctly on Windows
     readme_path.write_text("\n".join(output) + "\n", encoding="utf-8")
