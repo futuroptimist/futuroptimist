@@ -2821,6 +2821,182 @@ def test_update_readme_existing_timestamp(
     assert lines[4] == "- ✅ ⭐ ? 🔀 ? https://github.com/user/repo"
 
 
+@pytest.mark.parametrize(
+    "timestamp", ["", "_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"]
+)
+def test_update_readme_does_not_write_for_timestamp_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timestamp: str
+) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        f"## Related Projects\n{timestamp}- ✅ ⭐ 2 🔀 5 https://github.com/user/repo\n",
+        encoding="utf-8",
+    )
+    original = readme.read_bytes()
+    monkeypatch.setattr(
+        repo_status,
+        "fetch_repo_status_details",
+        lambda *_: repo_status.RepoStatus("✅", stars=2, merged_prs=5),
+    )
+
+    def fail_write(*args: object, **kwargs: object) -> None:
+        pytest.fail("unchanged README must not be written")
+
+    monkeypatch.setattr(Path, "write_text", fail_write)
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert readme.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("emoji", "links"),
+    [
+        ("✅", ()),
+        (
+            "❌",
+            (
+                repo_status.StatusLink(
+                    "CI", "https://github.com/user/repo/actions/runs/1"
+                ),
+            ),
+        ),
+    ],
+)
+def test_update_readme_does_not_write_for_merged_pr_count_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    emoji: str,
+    links: tuple[repo_status.StatusLink, ...],
+) -> None:
+    readme = tmp_path / "README.md"
+    content = (
+        "## Related Projects\n"
+        "_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"
+        f"- {emoji}{repo_status._format_failure_links(links)} ⭐ 2 🔀 5 "
+        "https://github.com/user/repo\n"
+    )
+    readme.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(
+        repo_status,
+        "fetch_repo_status_details",
+        lambda *_: repo_status.RepoStatus(emoji, links, stars=2, merged_prs=6),
+    )
+
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert readme.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "# README\nNo related section",
+        "## Related Projects\n_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"
+        "- https://example.com/not-a-github-repo",
+    ],
+)
+def test_update_readme_does_not_write_when_no_projects_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str
+) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_bytes(contents.encode("utf-8"))
+
+    def fail_fetch(*args: object, **kwargs: object) -> None:
+        pytest.fail("unparsable section must not fetch a status")
+
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", fail_fetch)
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert readme.read_bytes() == contents.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("report", "expected_prefix"),
+    [
+        (repo_status.RepoStatus("❓", stars=2, merged_prs=5), "- ❓ ⭐ 2 🔀 5"),
+        (repo_status.RepoStatus("✅", stars=3, merged_prs=6), "- ✅ ⭐ 3 🔀 6"),
+    ],
+)
+def test_update_readme_refreshes_timestamp_on_status_or_star_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    report: repo_status.RepoStatus,
+    expected_prefix: str,
+) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "## Related Projects\n"
+        "_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"
+        "- ✅ ⭐ 2 🔀 5 https://github.com/user/repo\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", lambda *_: report)
+
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert readme.read_text(encoding="utf-8").splitlines() == [
+        "## Related Projects",
+        "_Last updated: 2020-01-02 00:00 UTC; checks hourly_",
+        f"{expected_prefix} https://github.com/user/repo",
+    ]
+
+
+def test_update_readme_refreshes_timestamp_on_failure_link_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readme = tmp_path / "README.md"
+    old_url = "https://github.com/user/repo/actions/runs/1"
+    new_url = "https://github.com/user/repo/actions/runs/2"
+    readme.write_text(
+        "## Related Projects\n"
+        "_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"
+        f"- ❌ ([CI]({old_url})) <!-- repo-status:failure-links --> "
+        "⭐ 2 🔀 5 **[repo](https://github.com/user/repo)**\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        repo_status,
+        "fetch_repo_status_details",
+        lambda *_: repo_status.RepoStatus(
+            "❌",
+            (repo_status.StatusLink("CI", new_url),),
+            stars=2,
+            merged_prs=5,
+        ),
+    )
+
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    updated = readme.read_text(encoding="utf-8")
+    assert "_Last updated: 2020-01-02 00:00 UTC; checks hourly_" in updated
+    assert new_url in updated
+    assert old_url not in updated
+
+
+def test_update_readme_refreshes_timestamp_on_sort_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readme = tmp_path / "README.md"
+    a = "- ✅ ⭐ 3 🔀 5 **[A](https://github.com/user/a)**"
+    b = "- ✅ ⭐ 2 🔀 5 **[B](https://github.com/user/b)**"
+    readme.write_text(
+        "## Related Projects\n"
+        "_Last updated: 1999-01-01 00:00 UTC; checks hourly_\n"
+        f"{b}\n{a}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        repo_status,
+        "fetch_repo_status_details",
+        lambda repo, *_: repo_status.RepoStatus(
+            "✅", stars={"user/a": 3, "user/b": 2}[repo], merged_prs=5
+        ),
+    )
+
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert readme.read_text(encoding="utf-8").splitlines() == [
+        "## Related Projects",
+        "_Last updated: 2020-01-02 00:00 UTC; checks hourly_",
+        a,
+        b,
+    ]
+
+
 def test_fetch_repo_status_details_includes_failed_run_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
