@@ -35,6 +35,7 @@ Status legend: ✅ latest relevant run succeeded; ❌ one or more relevant runs 
 - ✅ ⭐ 1 🔀 1669 **[sugarkube](https://github.com/futuroptimist/sugarkube)** – solar-powered k3s platform and cube art installation for off-grid Raspberry Pi clusters
 - ✅ ⭐ 0 🔀 49 **[aquiloop](https://github.com/futuroptimist/aquiloop)** – parametric aquarium tools in OpenSCAD for makers and 3D printing
 - ✅ ⭐ 0 🔀 350 **[futuroptimist](https://github.com/futuroptimist/futuroptimist)** – profile hub and production notebook for converting maker experiments into scripts, metadata, and reusable video workflows
+- ❓ ⭐ ? 🔀 ? **[DSPACE World](https://github.com/democratizedspace/world)** – immersive 3D companion to DSPACE, using Blender and Three.js to bring sustainable base building, items, processes, and quests into an interactive world
 
 
 ## Values
