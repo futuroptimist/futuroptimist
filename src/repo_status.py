@@ -1141,7 +1141,7 @@ STAR_PREFIX_RE = re.compile(r"^⭐\s*(?:\?|[\d,]+)\s*")
 MERGED_PR_PREFIX_RE = re.compile(r"^🔀\s*(?:\?|[\d,]+)\s*")
 # Ignore only the generated count on a canonical project bullet, not its link.
 RENDERED_MERGED_PR_COUNT_RE = re.compile(
-    rf"^(- [✅❌❓](?: \((?:{GENERATED_ACTION_RUN_LINK_RE}(?:,\s*)?)+\) "
+    rf"^((?:  )?- [✅❌❓](?: \((?:{GENERATED_ACTION_RUN_LINK_RE}(?:,\s*)?)+\) "
     rf"{re.escape(GENERATED_FAILURE_LINKS_MARKER)})? ⭐ (?:\?|[\d,]+) )"
     r"🔀 (?:\?|[\d,]+) "
 )
@@ -1160,6 +1160,9 @@ class RelatedProjectItem:
     start_index: int = 0
     existing_merged_prs: int | None = None
     status: RepoStatus | None = None
+    indent: str = ""
+    parent_start_index: int | None = None
+    group_end_index: int = 0
 
 
 def _parse_count_marker_value(value: str) -> int | None:
@@ -1176,7 +1179,8 @@ def _parse_count_marker_value(value: str) -> int | None:
 def existing_merged_pr_count(line: str) -> int | None:
     """Return the generated merged-PR prefix count already present on a bullet."""
 
-    content = line[2:].lstrip() if line.startswith("- ") else line.lstrip()
+    line = line.lstrip()
+    content = line[2:].lstrip() if line.startswith("- ") else line
     while True:
         original = content
         content = re.sub(r"^[✅❌❓]\s*", "", content, count=1).lstrip()
@@ -1199,7 +1203,8 @@ def existing_merged_pr_count(line: str) -> int | None:
 def strip_project_prefix(line: str) -> str:
     """Remove generated status, failure-link, and star prefixes from a bullet."""
 
-    content = line[2:].lstrip() if line.startswith("- ") else line.lstrip()
+    line = line.lstrip()
+    content = line[2:].lstrip() if line.startswith("- ") else line
     while True:
         original = content
         content = re.sub(r"^[✅❌❓]\s*", "", content, count=1).lstrip()
@@ -1295,42 +1300,77 @@ def _project_name(markdown: str, repo: str) -> str:
     return repo
 
 
+def _trim_project_block(lines: list[str], start: int, end: int) -> int:
+    """Leave trailing blank separators outside a sortable block."""
+
+    while end > start and lines[end - 1] == "":
+        end -= 1
+    return end
+
+
+def _parse_project_item(
+    lines: list[str],
+    start: int,
+    end: int,
+    *,
+    indent: str = "",
+    parent_start: int | None = None,
+    group_end: int,
+) -> RelatedProjectItem | None:
+    block = lines[start:end]
+    cleaned = strip_project_prefix(block[0])
+    selected_repo = select_project_repo_url("\n".join([cleaned, *block[1:]]))
+    if not selected_repo:
+        return None
+    repo, branch = selected_repo
+    return RelatedProjectItem(
+        tuple(block),
+        cleaned,
+        repo,
+        branch,
+        _project_name(cleaned, repo),
+        start_index=start,
+        existing_merged_prs=existing_merged_pr_count(block[0]),
+        indent=indent,
+        parent_start_index=parent_start,
+        group_end_index=group_end,
+    )
+
+
 def parse_related_project_items(lines: list[str]) -> list[RelatedProjectItem]:
-    """Parse GitHub-backed project bullets, preserving continuation lines."""
+    """Parse root projects and two-space child bullets in their own groups.
+
+    A child is a separate tracked repo, not part of its parent's searchable
+    Markdown. Hand-authored continuation text (including group labels) stays
+    attached to its own item. Untracked groups remain untouched.
+    """
 
     items: list[RelatedProjectItem] = []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        if not line.startswith("- "):
-            index += 1
+    roots = [i for i, line in enumerate(lines) if line.startswith("- ")]
+    for start, boundary in zip(roots, [*roots[1:], len(lines)], strict=False):
+        group_end = _trim_project_block(lines, start, boundary)
+        children = [
+            i for i in range(start + 1, group_end) if lines[i].startswith("  - ")
+        ]
+        parent_end = children[0] if children else group_end
+        parent = _parse_project_item(lines, start, parent_end, group_end=group_end)
+        if parent is None:
             continue
-        start_index = index
-        block = [line]
-        index += 1
-        while index < len(lines) and not lines[index].startswith("- "):
-            block.append(lines[index])
-            index += 1
-        while block and block[-1] == "":
-            block.pop()
-        existing_merged_prs = existing_merged_pr_count(line)
-        cleaned = strip_project_prefix(line)
-        searchable_block = "\n".join([cleaned, *block[1:]])
-        selected_repo = select_project_repo_url(searchable_block)
-        if not selected_repo:
-            continue
-        repo, branch = selected_repo
-        items.append(
-            RelatedProjectItem(
-                tuple(block),
-                cleaned,
-                repo,
-                branch,
-                _project_name(cleaned, repo),
-                start_index=start_index,
-                existing_merged_prs=existing_merged_prs,
+        items.append(parent)
+        for child, child_boundary in zip(
+            children, [*children[1:], group_end], strict=False
+        ):
+            end = _trim_project_block(lines, child, child_boundary)
+            item = _parse_project_item(
+                lines,
+                child,
+                end,
+                indent="  ",
+                parent_start=start,
+                group_end=end,
             )
-        )
+            if item is not None:
+                items.append(item)
     return items
 
 
@@ -1339,7 +1379,7 @@ def render_project_item(item: RelatedProjectItem, details: RepoStatus) -> list[s
 
     link_suffix = _format_failure_links(details.failure_links)
     first = (
-        f"- {details.emoji}{link_suffix} "
+        f"{item.indent}- {details.emoji}{link_suffix} "
         f"{format_star_count(details.stars)} "
         f"{format_merged_pr_count(details.merged_prs)} {item.cleaned_first_line}"
     )
@@ -1352,17 +1392,54 @@ def _sort_key(item: RelatedProjectItem) -> tuple[int, str]:
     return (-sort_stars, item.name.casefold())
 
 
+def _render_status_item(item: RelatedProjectItem) -> list[str]:
+    if item.status is None:  # pragma: no cover - all parsed repos are fetched
+        return list(item.lines)
+    return render_project_item(item, item.status)
+
+
+def _render_project_group(
+    parent: RelatedProjectItem,
+    lines: list[str],
+    items_by_start: dict[int, RelatedProjectItem],
+) -> list[str]:
+    """Sort only the tracked siblings inside this parent's existing slots."""
+
+    children = sorted(
+        (
+            item
+            for item in items_by_start.values()
+            if item.parent_start_index == parent.start_index
+        ),
+        key=_sort_key,
+    )
+    sorted_children = iter(children)
+    output = _render_status_item(parent)
+    index = parent.start_index + len(parent.lines)
+    while index < parent.group_end_index:
+        child = items_by_start.get(index)
+        if child is None:
+            output.append(lines[index])
+            index += 1
+        else:
+            output.extend(_render_status_item(next(sorted_children)))
+            index = child.group_end_index
+    return output
+
+
 def _update_related_section(lines: list[str], token: str | None) -> list[str]:
     items_by_start: dict[int, RelatedProjectItem] = {}
-    project_items = parse_related_project_items(lines)
-    for item in project_items:
+    for item in parse_related_project_items(lines):
         status = fetch_repo_status_details(item.repo, token, item.branch)
         if status.merged_prs is None and item.existing_merged_prs is not None:
             status = replace(status, merged_prs=item.existing_merged_prs)
         items_by_start[item.start_index] = replace(item, status=status)
 
-    sorted_items = sorted(items_by_start.values(), key=_sort_key)
-    sorted_iter = iter(sorted_items)
+    roots = sorted(
+        (item for item in items_by_start.values() if item.parent_start_index is None),
+        key=_sort_key,
+    )
+    sorted_roots = iter(roots)
     output: list[str] = []
     index = 0
     while index < len(lines):
@@ -1371,12 +1448,8 @@ def _update_related_section(lines: list[str], token: str | None) -> list[str]:
             output.append(lines[index])
             index += 1
             continue
-        next_item = next(sorted_iter)
-        if next_item.status is None:  # pragma: no cover - impossible after fetch above
-            output.extend(next_item.lines)
-        else:
-            output.extend(render_project_item(next_item, next_item.status))
-        index += len(item.lines)
+        output.extend(_render_project_group(next(sorted_roots), lines, items_by_start))
+        index = item.group_end_index
     return output
 
 
