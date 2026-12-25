@@ -4001,6 +4001,17 @@ def test_profile_readme_related_projects_copy_is_parseable() -> None:
     assert all("⭐" in line for line in project_lines)
     assert all("🔀" in line for line in project_lines)
 
+    items = repo_status.parse_related_project_items(section.splitlines())
+    world_items = [item for item in items if item.repo == "democratizedspace/world"]
+    assert len(world_items) == 1
+    world = world_items[0]
+    assert world.branch is None
+    assert world.name == "DSPACE World"
+    rendered = repo_status.render_project_item(
+        world, repo_status.RepoStatus("✅", stars=3, merged_prs=5)
+    )
+    assert rendered[0] == "- ✅ ⭐ 3 🔀 5 " + world.cleaned_first_line
+
 
 def test_fetch_repo_status_details_includes_star_count(
     monkeypatch: pytest.MonkeyPatch,
