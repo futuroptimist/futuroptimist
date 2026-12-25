@@ -1316,10 +1316,13 @@ def _parse_project_item(
     indent: str = "",
     parent_start: int | None = None,
     group_end: int,
+    parent_continuations: tuple[str, ...] = (),
 ) -> RelatedProjectItem | None:
     block = lines[start:end]
     cleaned = strip_project_prefix(block[0])
-    selected_repo = select_project_repo_url("\n".join([cleaned, *block[1:]]))
+    selected_repo = select_project_repo_url(
+        "\n".join([cleaned, *block[1:], *parent_continuations])
+    )
     if not selected_repo:
         return None
     repo, branch = selected_repo
@@ -1335,6 +1338,16 @@ def _parse_project_item(
         parent_start_index=parent_start,
         group_end_index=group_end,
     )
+
+
+def _child_project_end(lines: list[str], start: int, boundary: int) -> int:
+    """Stop a child at parent-level prose; keep its four-space continuation."""
+
+    for index in range(start + 1, boundary):
+        line = lines[index]
+        if line.strip() and not line.startswith("    "):
+            return _trim_project_block(lines, start, index)
+    return _trim_project_block(lines, start, boundary)
 
 
 def parse_related_project_items(lines: list[str]) -> list[RelatedProjectItem]:
@@ -1353,14 +1366,28 @@ def parse_related_project_items(lines: list[str]) -> list[RelatedProjectItem]:
             i for i in range(start + 1, group_end) if lines[i].startswith("  - ")
         ]
         parent_end = children[0] if children else group_end
-        parent = _parse_project_item(lines, start, parent_end, group_end=group_end)
+        child_blocks = [
+            (child, _child_project_end(lines, child, boundary), boundary)
+            for child, boundary in zip(
+                children, [*children[1:], group_end], strict=False
+            )
+        ]
+        # A dedented paragraph after a child still belongs to the parent.
+        # Consult it for repo selection but leave it in its original slot.
+        parent_continuations = tuple(
+            line for _, end, boundary in child_blocks for line in lines[end:boundary]
+        )
+        parent = _parse_project_item(
+            lines,
+            start,
+            parent_end,
+            group_end=group_end,
+            parent_continuations=parent_continuations,
+        )
         if parent is None:
             continue
         items.append(parent)
-        for child, child_boundary in zip(
-            children, [*children[1:], group_end], strict=False
-        ):
-            end = _trim_project_block(lines, child, child_boundary)
+        for child, end, _ in child_blocks:
             item = _parse_project_item(
                 lines,
                 child,

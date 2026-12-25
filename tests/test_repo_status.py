@@ -4684,3 +4684,49 @@ def test_nested_link_cannot_turn_a_non_repo_parent_into_a_project() -> None:
     ]
     items = repo_status.parse_related_project_items(lines)
     assert [item.repo for item in items] == ["org/root"]
+
+
+def test_nested_note_is_not_allowed_to_hide_parent_repo_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "## Related Projects\n"
+        "- **[Site](https://example.com)** - homepage only\n"
+        "  - Hand-authored note\n"
+        "    Child-owned prose\n"
+        "\n"
+        "  ([repo](https://github.com/org/site/tree/main))\n"
+        "  - **[Child](https://example.com/child)** - child homepage\n"
+        "    ([repo](https://github.com/org/child))\n"
+        "\n"
+        "  Parent-owned label after child\n"
+        "- **[Other](https://github.com/user/other)** - root\n",
+        encoding="utf-8",
+    )
+    calls = []
+
+    def fake_status(repo, token=None, branch=None):
+        calls.append((repo, branch))
+        return repo_status.RepoStatus(
+            "✅", stars={"org/site": 1, "org/child": 3, "user/other": 7}[repo]
+        )
+
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", fake_status)
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    assert calls == [("org/site", "main"), ("org/child", None), ("user/other", None)]
+    assert readme.read_text(encoding="utf-8").splitlines()[2:] == [
+        "- ✅ ⭐ 7 🔀 ? **[Other](https://github.com/user/other)** - root",
+        "- ✅ ⭐ 1 🔀 ? **[Site](https://example.com)** - homepage only",
+        "  - Hand-authored note",
+        "    Child-owned prose",
+        "",
+        "  ([repo](https://github.com/org/site/tree/main))",
+        "  - ✅ ⭐ 3 🔀 ? **[Child](https://example.com/child)** - child homepage",
+        "    ([repo](https://github.com/org/child))",
+        "",
+        "  Parent-owned label after child",
+    ]
+    first = readme.read_bytes()
+    repo_status.update_readme(readme, now=datetime(2020, 1, 3, tzinfo=UTC))
+    assert readme.read_bytes() == first
