@@ -4006,16 +4006,22 @@ def test_profile_readme_related_projects_copy_is_parseable() -> None:
     assert len(world_items) == 1
     world = world_items[0]
     assert world.branch is None
-    assert world.name == "DSPACE World"
+    assert world.name == "democratizedspace/world"
     dspace = next(item for item in items if item.repo == "democratizedspace/dspace")
-    assert world.indent == "  "
-    assert world.parent_start_index == dspace.start_index
-    assert "**democratizedspace projects (subleaderboard)**" in section
-    assert "Subleaderboards use the same ranking within their group" in section
+    assert dspace.name == "democratizedspace/dspace"
+    assert dspace.branch == "main"
+    assert (
+        len(items)
+        == len(project_lines)
+        == len({item.repo.casefold() for item in items})
+    )
+    assert all(item.indent == "" and item.parent_start_index is None for item in items)
+    assert "subleaderboard" not in section.casefold()
+    assert "Every repository keeps its own independent stats" in section
     rendered = repo_status.render_project_item(
         world, repo_status.RepoStatus("✅", stars=3, merged_prs=5)
     )
-    assert rendered[0] == "  - ✅ ⭐ 3 🔀 5 " + world.cleaned_first_line
+    assert rendered[0] == "- ✅ ⭐ 3 🔀 5 " + world.cleaned_first_line
 
 
 def test_fetch_repo_status_details_includes_star_count(
@@ -4592,7 +4598,7 @@ def test_update_readme_branch_url_uses_branch_for_status_and_repo_for_stars(
     )
 
 
-def test_nested_projects_sort_inside_parent_and_keep_independent_stats(
+def test_legacy_nested_projects_flatten_and_rank_globally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     readme = tmp_path / "README.md"
@@ -4643,37 +4649,47 @@ def test_nested_projects_sort_inside_parent_and_keep_independent_stats(
         ("user/other", None),
         ("user/another", None),
     ]
-    assert readme.read_text(encoding="utf-8").splitlines()[2:] == [
-        "- ✅ ⭐ 10 🔀 99 **[Other](https://github.com/user/other)** - root",
-        "- ✅ ⭐ 1 🔀 9 **[DSPACE](https://example.com)** - parent",
-        "  ([repo](https://github.com/org/dspace/tree/main))",
-        "",
-        "  **org projects (subleaderboard)**",
-        "",
-        "  - ❌ ⭐ 20 🔀 7 **[World](https://github.com/org/world)** - child",
-        "  - ✅ ⭐ 5 🔀 2 **[alpha](https://github.com/org/alpha)** - tie",
-        "  - ✅ ⭐ 5 🔀 3 **[Beta](https://github.com/org/beta)** - tie",
-        "  - Hand-authored non-repo note",
-        "  - ✅ ⭐ 0 🔀 1 **[Zero](https://github.com/org/zero)** - zero",
-        "  - ❓ ⭐ ? 🔀 42 **[Unknown](https://github.com/org/unknown)** - unknown",
-        "    unknown continuation",
-        "- ✅ ⭐ 0 🔀 1 **[Another](https://github.com/user/another)** - root",
+    updated = readme.read_text(encoding="utf-8")
+    items = repo_status.parse_related_project_items(updated.splitlines())
+    assert [item.repo for item in items] == [
+        "org/world",
+        "user/other",
+        "org/alpha",
+        "org/beta",
+        "org/dspace",
+        "user/another",
+        "org/zero",
+        "org/unknown",
     ]
+    assert all(item.parent_start_index is None for item in items)
+    assert "subleaderboard" not in updated
+    assert "- ❌ ⭐ 20 🔀 7 **[World]" in updated
+    assert "- ✅ ⭐ 1 🔀 9 **[DSPACE]" in updated
+    assert "- ❓ ⭐ ? 🔀 42 **[Unknown]" in updated
+    assert "  unknown continuation" in updated
+    assert "  ([repo](https://github.com/org/dspace/tree/main))" in updated
+    parent = next(item for item in items if item.repo == "org/dspace")
+    assert (
+        "  - Hand-authored non-repo note"
+        in updated.splitlines()[parent.start_index : parent.group_end_index]
+    )
     first = readme.read_bytes()
     repo_status.update_readme(readme, now=datetime(2020, 1, 3, tzinfo=UTC))
     assert readme.read_bytes() == first
 
     details["org/world"] = repo_status.RepoStatus("❌", stars=20, merged_prs=8)
     repo_status.update_readme(readme, now=datetime(2020, 1, 4, tzinfo=UTC))
-    assert readme.read_bytes() == first  # child count-only churn stays a no-op
+    assert readme.read_bytes() == first  # count-only churn stays a no-op
 
     details["org/world"] = repo_status.RepoStatus("✅", stars=4, merged_prs=8)
     repo_status.update_readme(readme, now=datetime(2020, 1, 5, tzinfo=UTC))
     updated = readme.read_text(encoding="utf-8")
     assert "2020-01-05 00:00 UTC" in updated
-    assert updated.index("**[Other]") < updated.index("**[DSPACE]")
-    assert updated.index("**[alpha]") < updated.index("**[World]")
-    assert updated.index("**[World]") < updated.index("**[Another]")
+    assert updated.index("**[Other]") < updated.index("**[alpha]")
+    assert updated.index("**[alpha]") < updated.index("**[Beta]")
+    assert updated.index("**[Beta]") < updated.index("**[World]")
+    assert updated.index("**[World]") < updated.index("**[DSPACE]")
+    assert updated.index("**[Another]") < updated.index("**[Unknown]")
 
 
 def test_nested_link_cannot_turn_a_non_repo_parent_into_a_project() -> None:
@@ -4715,18 +4731,170 @@ def test_nested_note_is_not_allowed_to_hide_parent_repo_link(
     monkeypatch.setattr(repo_status, "fetch_repo_status_details", fake_status)
     repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
     assert calls == [("org/site", "main"), ("org/child", None), ("user/other", None)]
-    assert readme.read_text(encoding="utf-8").splitlines()[2:] == [
-        "- ✅ ⭐ 7 🔀 ? **[Other](https://github.com/user/other)** - root",
-        "- ✅ ⭐ 1 🔀 ? **[Site](https://example.com)** - homepage only",
-        "  - Hand-authored note",
-        "    Child-owned prose",
-        "",
-        "  ([repo](https://github.com/org/site/tree/main))",
-        "  - ✅ ⭐ 3 🔀 ? **[Child](https://example.com/child)** - child homepage",
-        "    ([repo](https://github.com/org/child))",
-        "",
-        "  Parent-owned label after child",
+    items = repo_status.parse_related_project_items(readme.read_text().splitlines())
+    assert [item.repo for item in items] == ["user/other", "org/child", "org/site"]
+    assert all(item.parent_start_index is None for item in items)
+    child = items[1]
+    parent = items[2]
+    parent_lines = readme.read_text().splitlines()[
+        parent.start_index : parent.group_end_index
     ]
+    assert "  ([repo](https://github.com/org/child))" in child.lines
+    assert "  - Hand-authored note" in parent_lines
+    assert "    Child-owned prose" in parent_lines
+    assert "  ([repo](https://github.com/org/site/tree/main))" in parent_lines
+    assert "  Parent-owned label after child" in parent_lines
     first = readme.read_bytes()
     repo_status.update_readme(readme, now=datetime(2020, 1, 3, tzinfo=UTC))
     assert readme.read_bytes() == first
+
+
+def test_flat_profile_hourly_refresh_ranks_org_repositories_globally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the live README layout through the same entry point as the hourly job."""
+    original = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    readme = tmp_path / "README.md"
+    readme.write_text(original, encoding="utf-8")
+    section = original.split("## Related Projects", 1)[1].split("\n## ", 1)[0]
+    initial = repo_status.parse_related_project_items(section.splitlines())
+    calls = []
+
+    def fake_status(repo, token=None, branch=None):
+        calls.append((repo, branch))
+        stars = {"democratizedspace/world": 99, "democratizedspace/dspace": None}
+        return repo_status.RepoStatus(
+            "✅",
+            stars=stars.get(repo, 1),
+            merged_prs={
+                "democratizedspace/world": 12,
+                "democratizedspace/dspace": 2535,
+            }.get(repo, 1),
+        )
+
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", fake_status)
+    repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
+    rendered = readme.read_text(encoding="utf-8")
+    updated = rendered.split("## Related Projects", 1)[1].split("\n## ", 1)[0]
+    items = repo_status.parse_related_project_items(updated.splitlines())
+    assert calls == [(item.repo, item.branch) for item in initial]
+    assert len(items) == len(initial)
+    assert {item.repo for item in items} == {item.repo for item in initial}
+    assert all(item.parent_start_index is None for item in items)
+    assert items[0].name == "democratizedspace/world"
+    assert items[-1].name == "democratizedspace/dspace"
+    ties = [item.name.casefold() for item in items[1:-1]]
+    assert ties == sorted(ties)
+    assert "- ✅ ⭐ 99 🔀 12 **[democratizedspace/world]" in updated
+    assert "- ✅ ⭐ ? 🔀 2535 **[democratizedspace/dspace]" in updated
+    assert original.split("\n## Values", 1)[1] == rendered.split("\n## Values", 1)[1]
+    assert "subleaderboard" not in updated.casefold()
+    first = readme.read_bytes()
+    repo_status.update_readme(readme, now=datetime(2020, 1, 3, tzinfo=UTC))
+    assert readme.read_bytes() == first
+
+
+def test_duplicate_project_is_rejected_before_hourly_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readme = tmp_path / "README.md"
+    original = (
+        "## Related Projects\n"
+        "- **[Parent](https://github.com/org/parent)**\n"
+        "  - **[World](https://github.com/org/world)**\n"
+        "- **[Duplicate world](https://github.com/ORG/WORLD)**\n"
+    )
+    readme.write_text(original, encoding="utf-8")
+
+    def should_not_fetch(*args, **kwargs):
+        pytest.fail("Duplicate repo should be rejected before network access")
+
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", should_not_fetch)
+    with pytest.raises(ValueError, match="Duplicate Related Projects repository"):
+        repo_status.update_readme(readme)
+    assert readme.read_text(encoding="utf-8") == original
+
+
+def test_actual_hourly_cli_uses_flat_leaderboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the actual __main__ path on a scratch copy with mocked GitHub API."""
+    import runpy
+
+    script = tmp_path / "src" / "repo_status.py"
+    script.parent.mkdir()
+    script.write_bytes((REPO_ROOT / "src" / "repo_status.py").read_bytes())
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "## Related Projects\n"
+        "- **[democratizedspace/dspace](https://democratized.space)** "
+        "([repo](https://github.com/democratizedspace/dspace/tree/main))\n"
+        "  **democratizedspace projects (subleaderboard)**\n"
+        "  - **[democratizedspace/world](https://github.com/democratizedspace/world)**\n"
+        "- **[Other](https://github.com/user/other)**\n",
+        encoding="utf-8",
+    )
+    stars = {
+        "democratizedspace/dspace": None,
+        "democratizedspace/world": 9,
+        "user/other": 2,
+    }
+    counts = {
+        "democratizedspace/dspace": 12,
+        "democratizedspace/world": 7,
+        "user/other": 3,
+    }
+
+    def fake_get(url, headers, timeout):
+        assert timeout == 10
+        for repo, count in counts.items():
+            if (
+                url
+                == f"https://api.github.com/search/issues?q=repo:{repo}+is:pr+is:merged&per_page=1"
+            ):
+                return DummyResp({"total_count": count})
+            prefix = f"https://api.github.com/repos/{repo}"
+            if url == prefix:
+                return DummyResp(
+                    {"default_branch": "main", "stargazers_count": stars[repo]}
+                )
+            if url.startswith(prefix + "/commits?"):
+                return DummyResp([])
+            if url.startswith(prefix + "/actions/runs?"):
+                return DummyResp({"workflow_runs": []})
+        pytest.fail(f"Unexpected URL {url}")
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(repo_status.requests, "get", fake_get)
+    runpy.run_path(str(script), run_name="__main__")
+    lines = readme.read_text(encoding="utf-8").splitlines()
+    assert lines[2:] == [
+        "- ❓ ⭐ 9 🔀 7 **[democratizedspace/world](https://github.com/democratizedspace/world)**",
+        "- ❓ ⭐ 2 🔀 3 **[Other](https://github.com/user/other)**",
+        "- ❓ ⭐ ? 🔀 12 **[democratizedspace/dspace](https://democratized.space)** "
+        "([repo](https://github.com/democratizedspace/dspace/tree/main))",
+    ]
+    first = readme.read_bytes()
+    runpy.run_path(str(script), run_name="__main__")
+    assert readme.read_bytes() == first
+
+
+def test_unexpected_deeper_project_nesting_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readme = tmp_path / "README.md"
+    original = (
+        "## Related Projects\n"
+        "- **[Root](https://github.com/org/root)**\n"
+        "  - **[Child](https://github.com/org/child)**\n"
+        "    - **[Grandchild](https://github.com/org/grandchild)**\n"
+    )
+    readme.write_text(original, encoding="utf-8")
+
+    def should_not_fetch(*args, **kwargs):
+        pytest.fail("Unsupported nesting should be rejected before network access")
+
+    monkeypatch.setattr(repo_status, "fetch_repo_status_details", should_not_fetch)
+    with pytest.raises(ValueError, match="unsupported nested repository"):
+        repo_status.update_readme(readme)
+    assert readme.read_text(encoding="utf-8") == original

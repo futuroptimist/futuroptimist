@@ -1351,7 +1351,7 @@ def _child_project_end(lines: list[str], start: int, boundary: int) -> int:
 
 
 def parse_related_project_items(lines: list[str]) -> list[RelatedProjectItem]:
-    """Parse root projects and two-space child bullets in their own groups.
+    """Parse root projects and legacy two-space child bullets for flattening.
 
     A child is a separate tracked repo, not part of its parent's searchable
     Markdown. Hand-authored continuation text (including group labels) stays
@@ -1425,48 +1425,88 @@ def _render_status_item(item: RelatedProjectItem) -> list[str]:
     return render_project_item(item, item.status)
 
 
-def _render_project_group(
-    parent: RelatedProjectItem,
-    lines: list[str],
-    items_by_start: dict[int, RelatedProjectItem],
-) -> list[str]:
-    """Sort only the tracked siblings inside this parent's existing slots."""
+def _flatten_related_projects(lines: list[str]) -> list[str]:
+    """Promote legacy tracked child projects without moving hand-authored notes.
 
-    children = sorted(
-        (
-            item
-            for item in items_by_start.values()
-            if item.parent_start_index == parent.start_index
-        ),
-        key=_sort_key,
-    )
-    sorted_children = iter(children)
-    output = _render_status_item(parent)
-    index = parent.start_index + len(parent.lines)
-    while index < parent.group_end_index:
-        child = items_by_start.get(index)
-        if child is None:
+    The old dashboard placed sibling repositories under a parent. Keep only its
+    actual project entries, remove its generated subleaderboard heading, and
+    preserve child-owned continuations at the new top-level list indentation.
+    Non-project notes remain part of their original parent.
+    """
+
+    parsed = parse_related_project_items(lines)
+    by_start = {item.start_index: item for item in parsed}
+    output: list[str] = []
+    index = 0
+    while index < len(lines):
+        parent = by_start.get(index)
+        if parent is None or parent.parent_start_index is not None:
             output.append(lines[index])
             index += 1
-        else:
-            output.extend(_render_status_item(next(sorted_children)))
-            index = child.group_end_index
+            continue
+        children = {
+            item.start_index: item
+            for item in parsed
+            if item.parent_start_index == parent.start_index
+        }
+        if not children:
+            output.extend(lines[index : parent.group_end_index])
+            index = parent.group_end_index
+            continue
+        parent_lines: list[str] = []
+        promoted: list[list[str]] = []
+        while index < parent.group_end_index:
+            child = children.get(index)
+            if child is not None:
+                promoted.append(
+                    [
+                        line[2:] if line.startswith("  ") else line
+                        for line in child.lines
+                    ]
+                )
+                index = child.group_end_index
+                continue
+            line = lines[index]
+            if re.fullmatch(r"  \*\*[\w.-]+ projects \(subleaderboard\)\*\*", line):
+                # Remove only the obsolete heading and its surrounding blanks.
+                while parent_lines and not parent_lines[-1].strip():
+                    parent_lines.pop()
+                index += 1
+                while index < parent.group_end_index and not lines[index].strip():
+                    index += 1
+                continue
+            parent_lines.append(line)
+            index += 1
+        while parent_lines and not parent_lines[-1].strip():
+            parent_lines.pop()
+        output.extend(parent_lines)
+        for block in promoted:
+            output.extend(block)
     return output
 
 
 def _update_related_section(lines: list[str], token: str | None) -> list[str]:
+    lines = _flatten_related_projects(lines)
     items_by_start: dict[int, RelatedProjectItem] = {}
-    for item in parse_related_project_items(lines):
+    parsed = parse_related_project_items(lines)
+    if any(item.parent_start_index is not None for item in parsed):
+        raise ValueError("Related Projects contains an unsupported nested repository")
+    repos = [item.repo.casefold() for item in parsed]
+    if len(repos) != len(set(repos)):
+        raise ValueError("Duplicate Related Projects repository")
+    for item in parsed:
         status = fetch_repo_status_details(item.repo, token, item.branch)
         if status.merged_prs is None and item.existing_merged_prs is not None:
             status = replace(status, merged_prs=item.existing_merged_prs)
-        items_by_start[item.start_index] = replace(item, status=status)
+        # A root block can contain hand-authored, non-project nested notes.
+        # They are not searchable as the repo but travel with it when ranked.
+        items_by_start[item.start_index] = replace(
+            item,
+            status=status,
+            lines=tuple(lines[item.start_index : item.group_end_index]),
+        )
 
-    roots = sorted(
-        (item for item in items_by_start.values() if item.parent_start_index is None),
-        key=_sort_key,
-    )
-    sorted_roots = iter(roots)
+    ranked = iter(sorted(items_by_start.values(), key=_sort_key))
     output: list[str] = []
     index = 0
     while index < len(lines):
@@ -1475,7 +1515,7 @@ def _update_related_section(lines: list[str], token: str | None) -> list[str]:
             output.append(lines[index])
             index += 1
             continue
-        output.extend(_render_project_group(next(sorted_roots), lines, items_by_start))
+        output.extend(_render_status_item(next(ranked)))
         index = item.group_end_index
     return output
 

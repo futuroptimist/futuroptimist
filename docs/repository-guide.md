@@ -75,7 +75,7 @@ The repository aims to make video creation as repeatable as software delivery. K
 - `python src/collect_sources.py` – download reference files from configured source URL lists for citation/research workflows.
 - `python src/newsletter_builder.py` or `make newsletter` – assemble Markdown digests of recent videos.
 - `python src/fact_check_discussions.py` – export Futuroptimist GitHub Discussions fact-check threads to JSON.
-- `python src/repo_status.py` – update the parseable `README.md` Related Projects dashboard with check-status emoji, timestamps, and direct failed-run links.
+- `python src/repo_status.py` – update the parseable `README.md` Related Projects dashboard with check-status emoji, timestamps, direct failed-run links, and one global stars-descending leaderboard (alphabetical ties, unknown counts last). Each repository retains independent stats; legacy nested project entries are promoted to the top level.
 
 Run `make help` to see the current target list.
 
