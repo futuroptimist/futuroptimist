@@ -4894,15 +4894,23 @@ def test_actual_hourly_cli_uses_flat_leaderboard(
     assert readme.read_bytes() == first
 
 
+@pytest.mark.parametrize(
+    "nested",
+    [
+        "  - **[Child](https://github.com/org/child)**\n"
+        "    - **[Grandchild](https://github.com/org/grandchild)**\n",
+        "    - **[Child](https://github.com/org/child)**\n",
+        "    - **[Child](https://example.com/child)**\n"
+        "      ([repo](https://github.com/org/child))\n",
+        "\t- **[Child](https://github.com/org/child)**\n",
+    ],
+)
 def test_unexpected_deeper_project_nesting_fails_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: str
 ) -> None:
     readme = tmp_path / "README.md"
     original = (
-        "## Related Projects\n"
-        "- **[Root](https://github.com/org/root)**\n"
-        "  - **[Child](https://github.com/org/child)**\n"
-        "    - **[Grandchild](https://github.com/org/grandchild)**\n"
+        "## Related Projects\n" "- **[Root](https://github.com/org/root)**\n" + nested
     )
     readme.write_text(original, encoding="utf-8")
 

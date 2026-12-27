@@ -1479,11 +1479,38 @@ def _flatten_related_projects(lines: list[str]) -> list[str]:
     return output
 
 
+def _has_nested_project_bullet(lines: list[str]) -> bool:
+    """Detect repository bullets left at any indentation after migration.
+
+    A nested hand-authored note may legitimately contain ordinary prose.
+    Search only each bullet's own Markdown and more-indented continuations,
+    never a following parent's repo link or another bullet's content.
+    """
+
+    for index, line in enumerate(lines):
+        expanded = line.expandtabs(4)
+        match = re.match(r"^( +)- ", expanded)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        block = [strip_project_prefix(expanded)]
+        for continuation in lines[index + 1 :]:
+            expanded_cont = continuation.expandtabs(4)
+            if expanded_cont.strip():
+                cont_indent = len(expanded_cont) - len(expanded_cont.lstrip(" "))
+                if cont_indent <= indent or expanded_cont.lstrip().startswith("- "):
+                    break
+            block.append(continuation)
+        if select_project_repo_url("\n".join(block)) is not None:
+            return True
+    return False
+
+
 def _update_related_section(lines: list[str], token: str | None) -> list[str]:
     lines = _flatten_related_projects(lines)
     items_by_start: dict[int, RelatedProjectItem] = {}
     parsed = parse_related_project_items(lines)
-    if any(item.parent_start_index is not None for item in parsed):
+    if _has_nested_project_bullet(lines):
         raise ValueError("Related Projects contains an unsupported nested repository")
     repos = [item.repo.casefold() for item in parsed]
     if len(repos) != len(set(repos)):
