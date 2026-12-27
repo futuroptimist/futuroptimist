@@ -2861,7 +2861,7 @@ def test_update_readme_does_not_write_for_timestamp_only(
         ),
     ],
 )
-def test_update_readme_does_not_write_for_merged_pr_count_only(
+def test_update_readme_publishes_valid_merged_pr_count_only_change(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     emoji: str,
@@ -2882,7 +2882,12 @@ def test_update_readme_does_not_write_for_merged_pr_count_only(
     )
 
     repo_status.update_readme(readme, now=datetime(2020, 1, 2, tzinfo=UTC))
-    assert readme.read_text(encoding="utf-8") == content
+    expected = content.replace("1999-01-01 00:00 UTC", "2020-01-02 00:00 UTC").replace(
+        "🔀 5", "🔀 6"
+    )
+    assert readme.read_text(encoding="utf-8") == expected
+    repo_status.update_readme(readme, now=datetime(2020, 1, 3, tzinfo=UTC))
+    assert readme.read_text(encoding="utf-8") == expected
 
 
 @pytest.mark.parametrize(
@@ -4132,6 +4137,8 @@ def test_fetch_repo_metadata_includes_merged_pr_count(
         {},
         {"total_count": "42"},
         {"total_count": True},
+        {"total_count": -1},
+        {"total_count": 42, "incomplete_results": "true"},
         {"total_count": 42, "incomplete_results": True},
         [],
     ],
@@ -4178,8 +4185,9 @@ def test_fetch_repo_metadata_invalid_star_count_is_unknown(
     )
 
 
+@pytest.mark.parametrize("unavailable", [None, -1, True, "bad"])
 def test_update_readme_preserves_existing_merged_pr_count_when_fetch_unknown(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unavailable
 ) -> None:
     readme = tmp_path / "README.md"
     readme.write_text(
@@ -4191,7 +4199,7 @@ def test_update_readme_preserves_existing_merged_pr_count_when_fetch_unknown(
         repo_status,
         "fetch_repo_status_details",
         lambda repo, token=None, branch=None: repo_status.RepoStatus(
-            "✅", stars=9, merged_prs=None
+            "✅", stars=9, merged_prs=unavailable
         ),
     )
 
@@ -4679,7 +4687,14 @@ def test_legacy_nested_projects_flatten_and_rank_globally(
 
     details["org/world"] = repo_status.RepoStatus("❌", stars=20, merged_prs=8)
     repo_status.update_readme(readme, now=datetime(2020, 1, 4, tzinfo=UTC))
-    assert readme.read_bytes() == first  # count-only churn stays a no-op
+    count_changed = (
+        first.decode()
+        .replace("2020-01-02 00:00 UTC", "2020-01-04 00:00 UTC")
+        .replace("🔀 7 **[World]", "🔀 8 **[World]")
+    )
+    assert readme.read_text() == count_changed
+    repo_status.update_readme(readme, now=datetime(2020, 1, 4, 1, tzinfo=UTC))
+    assert readme.read_text() == count_changed
 
     details["org/world"] = repo_status.RepoStatus("✅", stars=4, merged_prs=8)
     repo_status.update_readme(readme, now=datetime(2020, 1, 5, tzinfo=UTC))

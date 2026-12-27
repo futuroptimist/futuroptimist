@@ -470,12 +470,12 @@ def fetch_merged_pr_count(repo: str, token: str | None = None) -> int | None:
         LOGGER.warning("Unexpected merged PR payload for %s: %r", repo, type(data))
         return None
 
-    if data.get("incomplete_results") is True:
+    if "incomplete_results" in data and data["incomplete_results"] is not False:
         LOGGER.warning("Incomplete merged PR search results for %s", repo)
         return None
 
     total_count = data.get("total_count")
-    if type(total_count) is not int:
+    if type(total_count) is not int or total_count < 0:
         LOGGER.warning("Unexpected merged PR total_count for %s: %r", repo, total_count)
         return None
     return total_count
@@ -1139,12 +1139,6 @@ LEGACY_KEYWORDED_FAILURE_LINKS_BEFORE_REPO_RE = re.compile(
 )
 STAR_PREFIX_RE = re.compile(r"^⭐\s*(?:\?|[\d,]+)\s*")
 MERGED_PR_PREFIX_RE = re.compile(r"^🔀\s*(?:\?|[\d,]+)\s*")
-# Ignore only the generated count on a canonical project bullet, not its link.
-RENDERED_MERGED_PR_COUNT_RE = re.compile(
-    rf"^((?:  )?- [✅❌❓](?: \((?:{GENERATED_ACTION_RUN_LINK_RE}(?:,\s*)?)+\) "
-    rf"{re.escape(GENERATED_FAILURE_LINKS_MARKER)})? ⭐ (?:\?|[\d,]+) )"
-    r"🔀 (?:\?|[\d,]+) "
-)
 LEGACY_FAILING_RUNS_RE = re.compile(r"\s+\(failing runs: [^)]*\)$")
 
 
@@ -1496,7 +1490,7 @@ def _update_related_section(lines: list[str], token: str | None) -> list[str]:
         raise ValueError("Duplicate Related Projects repository")
     for item in parsed:
         status = fetch_repo_status_details(item.repo, token, item.branch)
-        if status.merged_prs is None and item.existing_merged_prs is not None:
+        if type(status.merged_prs) is not int or status.merged_prs < 0:
             status = replace(status, merged_prs=item.existing_merged_prs)
         # A root block can contain hand-authored, non-project nested notes.
         # They are not searchable as the repo but travel with it when ranked.
@@ -1518,12 +1512,6 @@ def _update_related_section(lines: list[str], token: str | None) -> list[str]:
         output.extend(_render_status_item(next(ranked)))
         index = item.group_end_index
     return output
-
-
-def _published_project_state(lines: list[str]) -> list[str]:
-    """Keep health, links, stars, and order while ignoring PR-count-only churn."""
-
-    return [RENDERED_MERGED_PR_COUNT_RE.sub(r"\1", line) for line in lines]
 
 
 def update_readme(
@@ -1557,7 +1545,7 @@ def update_readme(
         original = lines[start:index]
         section = [line for line in original if not line.startswith("_Last updated:")]
         updated = _update_related_section(section, token)
-        if _published_project_state(updated) == _published_project_state(section):
+        if updated == section:
             output.extend(original)
         else:
             changed = True
