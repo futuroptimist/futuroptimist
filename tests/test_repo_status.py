@@ -286,6 +286,84 @@ def _mock_repo_status_requests(
     monkeypatch.setattr(repo_status.requests, "get", fake_get)
 
 
+def test_pr_target_startup_failure_does_not_override_branch_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A PR-target startup failure can report the exact default-branch
+    # commit and newer workflow run number, even without associated PRs.
+    sha = "064ae1865a8f620137522da38e2da083c6097498"
+    branch_success = _workflow_run(
+        "success",
+        sha=sha,
+        name="Commit identity advisory",
+        workflow_id=77,
+        path=".github/workflows/commit-identity.yml",
+        run_number=10,
+        run_id=52198323622,
+    )
+    pr_target_failure = _workflow_run(
+        "startup_failure",
+        sha=sha,
+        name=branch_success["name"],
+        workflow_id=77,
+        path=branch_success["path"],
+        event="pull_request_target",
+        run_number=11,
+        run_id=52198577966,
+    )
+    pr_target_failure["pull_requests"] = []
+    _mock_repo_status_requests(
+        monkeypatch,
+        [pr_target_failure, branch_success],
+        commits=[_human_commit(sha)],
+    )
+    assert repo_status.fetch_repo_status_details("user/repo", attempts=1) == (
+        repo_status.RepoStatus("✅")
+    )
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "release", None])
+def test_selected_branch_startup_failure_remains_visible(
+    monkeypatch: pytest.MonkeyPatch, event: str | None
+) -> None:
+    failed = _workflow_run("startup_failure", run_number=3, run_id=3)
+    if event is None:
+        failed.pop("event")
+    else:
+        failed["event"] = event
+    newer_pr_target_success = _workflow_run(
+        "success", event="pull_request_target", run_number=4, run_id=4
+    )
+    _mock_repo_status_requests(monkeypatch, [newer_pr_target_success, failed])
+    assert repo_status.fetch_repo_status_details("user/repo", attempts=1) == (
+        repo_status.RepoStatus(
+            "❌",
+            (repo_status.StatusLink("Test Suite", failed["html_url"]),),
+        )
+    )
+
+
+def test_pr_target_only_is_not_branch_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_run = _workflow_run("success", event="pull_request_target", run_number=10)
+    _mock_repo_status_requests(monkeypatch, [target_run])
+    assert repo_status.fetch_repo_status_details("user/repo", attempts=1) == (
+        repo_status.RepoStatus("❓")
+    )
+
+
+def test_pr_target_has_no_dashboard_scope_even_on_release_ref() -> None:
+    for branch in ("main", "desktop-v1.2.3"):
+        run = _workflow_run(
+            "startup_failure",
+            name="Build Desktop",
+            branch=branch,
+            event="pull_request_target",
+        )
+        assert repo_status._run_dashboard_scope(run, "main") == "ignored"
+
+
 def test_fetch_repo_status_success(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
 
