@@ -264,8 +264,22 @@ def _run_head_sha(run: dict) -> str | None:
     return None
 
 
+def _is_pr_target_run(run: dict) -> bool:
+    """Return whether PR activity runs in the base branch's context.
+
+    GitHub reports the base branch and revision for pull_request_target,
+    even when no associated pull request is returned. Those runs qualify
+    PR automation, not the selected branch's own CI.
+    """
+
+    return run.get("event") == "pull_request_target"
+
+
 def _run_dashboard_scope(run: dict, selected_branch: str | None) -> str:
     """Classify whether a workflow run belongs to the dashboard scope."""
+
+    if _is_pr_target_run(run):
+        return "ignored"
 
     run_branch = run.get("head_branch")
     if (
@@ -749,6 +763,8 @@ def fetch_repo_status_details(
                 if _is_self_status_workflow_run(run) or _is_successful_bot_workflow_run(
                     run
                 ):
+                    continue
+                if _is_pr_target_run(run):
                     continue
                 run_branch = run.get("head_branch")
                 if isinstance(run_branch, str) and branch and run_branch != branch:
